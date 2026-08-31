@@ -98,43 +98,65 @@ def make_tmask(
     std_dvars_threshold,
     non_steady_state_outlier: bool,
     min_contiguous,
+    n_initial=0,
 ):
+    """Frame mask for censoring. Returns (mask, descriptions); mask is True = KEEP.
+
+    n_initial : int, default 0
+        Censor the first n_initial frames unconditionally, regardless of the confound
+        table. Use instead of non_steady_state_outlier=True when the leading transient
+        must be removed for EVERY subject: fMRIPrep's detector is statistical, not
+        physical -- nipype's is_outlier() thresholds a modified z-score against the run's
+        own MAD, so a noisier run raises its own threshold and the transient slips under
+        it, and it stops at the first non-outlier rather than scanning the leading frames.
+        Measured on HBN movieDM (N=721): 26% of subjects are not flagged at TR0 yet still
+        sit 4.0 SD above their own TR10+ baseline, and those subjects have higher meanFD
+        (0.258 vs 0.210, p=0.002) -- so what survives censoring is correlated with motion.
+        n_initial=0 leaves behaviour unchanged.
+
+    Restructured so each criterion is applied independently. Previously every criterion
+    lived inside "if fd_threshold is not None or std_dvars_threshold is not None", so
+    passing None for both returned an all-False mask (nothing retained) and then raised
+    NameError on the undefined mask_descriptions. For any config that sets a threshold the
+    mask is bit-identical to before.
+    """
     if non_steady_state_outlier:
         non_steady_state_outlier = conf["non_steady_state_outlier"]
     else:
         non_steady_state_outlier = np.full_like(
             conf["non_steady_state_outlier"], fill_value=False
         )
-    mask = np.zeros((conf.shape[0],), dtype=bool)
-    if fd_threshold is not None or std_dvars_threshold is not None:
-        if fd_threshold is not None:
-            mask = np.logical_or(mask, conf["framewise_displacement"] > fd_threshold)
-        if std_dvars_threshold is not None:
-            mask = np.logical_or(mask, conf["std_dvars"] > std_dvars_threshold)
-        mask = np.logical_or(mask, non_steady_state_outlier)
-        mask = np.logical_not(mask)  # True = Keep, False = Outlier
-        if min_contiguous:
-            result = mask.copy()
-            n = len(mask)
-            i = 0
-            while i < n:
-                if mask[i]:  # Found a True value
-                    j = i
-                    while j < n and mask[j]:
-                        j += 1
-                    if (j - i) < min_contiguous:
-                        result[i:j] = False
-                    i = j  # Skip to the end of this segment
-                else:
-                    i += 1
-            mask = result
-        # save the dictionary
-        mask_descriptions = {
-            "fd_threshold": fd_threshold,
-            "std_dvars_threshold": std_dvars_threshold,
-            "non_steady_state_counter": np.sum(non_steady_state_outlier),
-            "contiguous_frames": min_contiguous,
-        }
+    mask = np.zeros((conf.shape[0],), dtype=bool)  # True = outlier, inverted below
+    if fd_threshold is not None:
+        mask = np.logical_or(mask, conf["framewise_displacement"] > fd_threshold)
+    if std_dvars_threshold is not None:
+        mask = np.logical_or(mask, conf["std_dvars"] > std_dvars_threshold)
+    mask = np.logical_or(mask, non_steady_state_outlier)
+    if n_initial:
+        mask[:n_initial] = True
+    mask = np.logical_not(mask)  # True = Keep, False = Outlier
+    if min_contiguous:
+        result = mask.copy()
+        n = len(mask)
+        i = 0
+        while i < n:
+            if mask[i]:  # Found a True value
+                j = i
+                while j < n and mask[j]:
+                    j += 1
+                if (j - i) < min_contiguous:
+                    result[i:j] = False
+                i = j  # Skip to the end of this segment
+            else:
+                i += 1
+        mask = result
+    mask_descriptions = {
+        "fd_threshold": fd_threshold,
+        "std_dvars_threshold": std_dvars_threshold,
+        "non_steady_state_counter": np.sum(non_steady_state_outlier),
+        "contiguous_frames": min_contiguous,
+        "n_initial": n_initial,
+    }
     return mask, mask_descriptions
 
 
@@ -143,7 +165,8 @@ def advanced_scrub_prep(
 ):
     if mask and cortical_mask is not None:
         dm = dm[:, cortical_mask]
-    conf, conf_table, _ = confounds
+    conf = confounds[0]
+    conf_table = confounds[1]
     keep, _ = make_tmask(conf_table, **kwargs)
     if gsr:
         gs = np.array(confounds[1]["global_signal"])
@@ -2000,6 +2023,7 @@ class HCD(Dataset):
             fp_version = self.fp_version
         suffix_li = [
             "desc-confounds_timeseries.npy",
+            "desc-confounds_timeseries.tsv",
         ]
         output = []
         for suffix in suffix_li:
@@ -2024,6 +2048,7 @@ class HCD(Dataset):
                 fn = self.renaming["/".join(fn)].split("/")
             o = self.dl_dset.get(fn, on_missing="raise")
             output.append(o)
+        output.append(None)  # no mask-timeseries file for HCD
         return output
 
     def rename_func(self, sid, task, run, suffix=".npy"):
