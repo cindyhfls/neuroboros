@@ -16,7 +16,23 @@ MEASURES = [
     "thickness",
     "volume",
 ]
-PARCELLATIONS = ["aparc", "aparc.DKTatlas", "aparc.a2009s"]
+PARCELLATIONS = ["aparc", "aparc.DKTatlas", "aparc.a2009s", "HCP_MMP"]
+# HCP-MMP1.0 (Glasser et al., 2016) groups, made by scripts/resample_HCP_MMP.py. The two 210s are
+# the averaged per-subject areal-classifier parcellations of the parcellation (210P) and validation
+# (210V) subjects; Related420 is the mean of the two. The default is 210V, which was not used to
+# draw the parcellation or train the classifier.
+HCP_MMP_DEFAULT_GROUP = "Q1-Q6_RelatedValidation210"
+HCP_MMP_GROUPS = (
+    "Q1-Q6_RelatedParcellation210",
+    "Q1-Q6_RelatedValidation210",
+    "Q1-Q6_Related420",
+)
+
+
+def check_hcp_mmp_group(group):
+    """Raise unless ``group`` is one of HCP_MMP_GROUPS."""
+    if group not in HCP_MMP_GROUPS:
+        raise ValueError(f"HCP_MMP group must be one of {HCP_MMP_GROUPS}; got {group!r}")
 
 
 def get_morphometry(which, lr, space="onavg-ico32", **kwargs):
@@ -57,7 +73,9 @@ def get_parcellation(which, lr, space="onavg-ico32", prob=False, **kwargs):
     ----------
     which : str
         Which parcellation to get. One of the following:
-        'aparc', 'aparc.DKTatlas', 'aparc.a2009s'.
+        'aparc', 'aparc.DKTatlas', 'aparc.a2009s', 'HCP_MMP'.
+        For 'HCP_MMP', ``group`` is one of HCP_MMP_GROUPS (default HCP_MMP_DEFAULT_GROUP,
+        'Q1-Q6_RelatedValidation210') and ``avg_type`` is ignored.
     lr : str
         Hemisphere, either 'l' or 'r'.
     space : str, default='onavg-ico32'
@@ -72,17 +90,21 @@ def get_parcellation(which, lr, space="onavg-ico32", prob=False, **kwargs):
         is False, and a probabilistic parcellation if ``prob`` is True.
     """
     assert which in PARCELLATIONS
-    group = kwargs.get("group", "on1031")
     resample = kwargs.get("resample", "overlap-8div")
-    avg_type = kwargs.get("avg_type", "trimmed")
     assert lr in "lr"
     if prob:
         basename = f"{resample}_prob.npy"
     else:
         basename = f"{resample}_parc.npy"
-    fn = os.path.join(
-        space, "parcellations", which, f"{lr}h", f"{group}_{avg_type}", basename
-    )
+    if which == "HCP_MMP":
+        group = kwargs.get("group", HCP_MMP_DEFAULT_GROUP)
+        check_hcp_mmp_group(group)
+        group_dir = group  # HCP group labels: no onavg avg_type suffix
+    else:
+        group = kwargs.get("group", "on1031")
+        avg_type = kwargs.get("avg_type", "trimmed")
+        group_dir = f"{group}_{avg_type}"
+    fn = os.path.join(space, "parcellations", which, f"{lr}h", group_dir, basename)
     parc = core_dataset.get(fn, on_missing="raise")
     return parc
 
